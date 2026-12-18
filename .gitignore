@@ -29,3 +29,5 @@ tmp_overlay/
 
 # Logs
 *.log
+
+data/
