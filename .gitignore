@@ -31,3 +31,4 @@ tmp_overlay/
 *.log
 
 data/
+results/
