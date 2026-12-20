@@ -21,6 +21,7 @@ class AVDBParser(AbstractDatasetParser):
         ungroup=False,
         load_image=False,
         normalize=False,
+        exclude_neutral=True,
     ):
         """Suppose face dataset stored as:
 
@@ -36,6 +37,7 @@ class AVDBParser(AbstractDatasetParser):
         self.ungroup = ungroup
         self.load_image = load_image
         self.normalize = normalize
+        self.exclude_neutral = exclude_neutral
 
         self.dataset_size = sum(
             1 for line in codecs.open(self.file_list, "r", encoding="utf8")
@@ -92,7 +94,7 @@ class AVDBParser(AbstractDatasetParser):
                 if len(datas) == 140:
                     label = int(datas[3])
                     if "Ryerson" in im_path:
-                        if label == 1:
+                        if label == 1 and self.exclude_neutral:
                             continue
                         text_labels = [
                             "neutral",

@@ -1,133 +1,293 @@
-import sys
+"""Compare PCA and PyTorch t-SNE for all eight RAVDESS emotion labels."""
 
-sys.path.append("../")
+import argparse
+import sys
+from pathlib import Path
+
 import matplotlib
 
 matplotlib.use("Agg")
-import os
-
-from pathlib import Path
-
-import cv2
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
+import torch
 
-from scipy.spatial.distance import squareform
-from sklearn import manifold
-from sklearn.decomposition import PCA
-from sklearn.metrics.pairwise import pairwise_distances
-from t_sne.tsne import TSNE as torchTSNE
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
-from data_visualization.t_sne.wrapper import Wrapper
 from pytorch.common.datasets_parsers.av_parser import AVDBParser
+from pytorch.common.batcher.batch_primitives import DataGroup
+
+from data_visualization.t_sne.tsne import TSNE
+from data_visualization.t_sne.wrapper import Wrapper
+
+
+RAVDESS_CLASSES = {
+    1: "neutral",
+    2: "calm",
+    3: "happy",
+    4: "sad",
+    5: "angry",
+    6: "fearful",
+    7: "disgust",
+    8: "surprised",
+}
 
 
 def get_data(dataset_root, file_list, max_num_clips=0):
-    dataset_parser = AVDBParser(
-        dataset_root,
-        os.path.join(dataset_root, file_list),
+    """Load frame annotations and group them into clips."""
+    parser = AVDBParser(
+        dataset_root=str(dataset_root),
+        file_list=str(file_list),
         max_num_clips=max_num_clips,
         ungroup=False,
         load_image=False,
+        exclude_neutral=False,
     )
-    data = dataset_parser.get_data()
-    print("clips count:", len(data))
-    print("frames count:", dataset_parser.get_dataset_size())
-    return data
+    return parser.get_data()
 
 
-def calc_features(data, draw: bool = False):
-    feat, targets = [], []
+def _landmark_features(landmarks):
+    """Return translation-, scale- and rotation-normalized face geometry.
+
+    The face is aligned to the eye line and anchored at the nose. The feature
+    vector contains the normalized x/y position of each landmark and its radial
+    distance from the nose, combining expression shape with the distance feature
+    suggested in the starter code.
+    """
+    points = np.asarray(landmarks, dtype=np.float32)
+    if points.shape != (68, 2) or not np.isfinite(points).all():
+        return None
+
+    left_eye = points[36:42].mean(axis=0)
+    right_eye = points[42:48].mean(axis=0)
+    eye_axis = right_eye - left_eye
+    eye_distance = float(np.linalg.norm(eye_axis))
+    if eye_distance < 1e-6:
+        return None
+
+    horizontal = eye_axis / eye_distance
+    vertical = np.asarray([-horizontal[1], horizontal[0]], dtype=np.float32)
+    centered = points - points[30]
+    aligned = np.stack((centered @ horizontal, centered @ vertical), axis=1)
+    aligned /= eye_distance
+    radial = np.linalg.norm(aligned, axis=1, keepdims=True)
+    return np.concatenate((aligned.reshape(-1), radial[:, 0])).astype(np.float32)
+
+
+def calc_features(data, frame_step=32, classes=tuple(RAVDESS_CLASSES)):
+    """Sample every ``frame_step`` frames and calculate one vector per frame."""
+    if frame_step < 1:
+        raise ValueError("frame_step must be a positive integer")
+
+    features, targets = [], []
+    accepted = set(classes)
     for clip in data:
-        if not clip.data_samples[0].labels in [7, 8]:
+        if not isinstance(clip, DataGroup) or clip.labels not in accepted:
             continue
+        for sample in clip.data_samples[::frame_step]:
+            feature = _landmark_features(sample.landmarks)
+            if feature is not None:
+                features.append(feature)
+                targets.append(int(sample.labels))
 
-        # TODO: придумайте способы вычисления признаков на основе ключевых точек
-        # distance between landmarks
-        for i, sample in enumerate(clip.data_samples):
-            if i % 8 != 0:
-                continue
-            dist = []
-            lm_ref = sample.landmarks[30]  # point on the nose
-            for j in range(len(sample.landmarks)):
-                lm = sample.landmarks[j]
-                dist.append(np.sqrt((lm_ref[0] - lm[0]) ** 2 + (lm_ref[1] - lm[1]) ** 2))
-            feat.append(dist)
-            targets.append(sample.labels)
-
-            if draw:
-                img = cv2.cv.LoadImage(sample.img_rel_path)
-                for lm in sample.landmarks:
-                    cv2.circle(img, (int(lm[0]), int(lm[1])), 3, (0, 0, 255), -1)
-                cv2.imshow(sample.text_labels, img)
-                cv2.waitKey(100)
-
-    print("feat count:", len(feat))
-    return np.asarray(feat, dtype=np.float32), np.asarray(targets, dtype=np.float32)
+    if not features:
+        raise ValueError("No valid frames found for the requested emotion classes")
+    return np.stack(features), np.asarray(targets, dtype=np.int64)
 
 
-def draw(points2D, targets, sawe=False):
-    fig = plt.figure()
-    plt.scatter(points2D[:, 0], points2D[:, 1], c=targets)
-    plt.axis("off")
-    if sawe:
-        plt.savefig("scatter.png", bbox_inches="tight")
-        plt.close(fig)
-    else:
-        fig.show()
-        plt.pause(5)
-        plt.close(fig)
+def standardize(feat):
+    feat = torch.as_tensor(feat, dtype=torch.float32)
+    mean = feat.mean(dim=0, keepdim=True)
+    scale = feat.std(dim=0, keepdim=True, unbiased=False).clamp_min(1e-6)
+    return (feat - mean) / scale
 
 
-def run_tsne(feat, targets, pca_dim=50, tsne_dim=2):
-    if pca_dim > 0:
-        feat = PCA(n_components=pca_dim).fit_transform(feat)
+def pca_projection(feat, n_dim=2):
+    """PCA projection using a compact SVD implemented with PyTorch."""
+    feat = standardize(feat)
+    if n_dim > min(feat.shape):
+        raise ValueError("PCA dimensions cannot exceed the smaller data dimension")
+    _, _, right_vectors = torch.linalg.svd(feat, full_matrices=False)
+    return (feat @ right_vectors[:n_dim].T).cpu().numpy()
 
-    distances2 = pairwise_distances(feat, metric="euclidean", squared=True)
-    # This return a n x (n-1) prob array
-    pij = manifold._t_sne._joint_probabilities(distances2, 30, False)
-    # Convert to n x n prob array
-    pij = squareform(pij)
 
-    i, j = np.indices(pij.shape)
-    i, j = i.ravel(), j.ravel()
-    pij = pij.ravel().astype("float32")
-    # Remove self-indices
-    idx = i != j
-    i, j, pij = i[idx], j[idx], pij[idx]
+def joint_probabilities(feat, perplexity=30.0, search_steps=50):
+    """Compute symmetric high-dimensional t-SNE probabilities.
 
-    model = torchTSNE(n_points=feat.shape[0], n_dim=tsne_dim)
-    w = Wrapper(model, cuda=True, batchsize=feat.shape[0], epochs=5)
-    for itr in range(15):
-        w.fit(pij, i, j)
-        # Visualize the results
-        embed = model.logits.weight.cpu().data.numpy()
-        draw(embed, targets)
+    For each sample, binary search the Gaussian precision whose entropy matches
+    ``log(perplexity)``, then symmetrize the conditional probabilities.
+    """
+    feat = standardize(feat)
+    n_points = feat.shape[0]
+    if n_points < 2:
+        raise ValueError("At least two feature vectors are required")
+    if not 1.0 <= perplexity < n_points:
+        raise ValueError("perplexity must be at least 1 and smaller than sample count")
+
+    distances = torch.cdist(feat, feat, p=2).square().cpu().numpy()
+    conditional = np.zeros((n_points, n_points), dtype=np.float64)
+    target_entropy = np.log(perplexity)
+
+    for row_index in range(n_points):
+        mask = np.arange(n_points) != row_index
+        row_distances = distances[row_index, mask]
+        row_distances = row_distances - row_distances.min()
+        beta, beta_min, beta_max = 1.0, -np.inf, np.inf
+
+        for _ in range(search_steps):
+            weights = np.exp(-row_distances * beta)
+            total = weights.sum()
+            probabilities = weights / max(total, np.finfo(np.float64).tiny)
+            entropy = np.log(max(total, np.finfo(np.float64).tiny)) + beta * np.dot(
+                row_distances, probabilities
+            )
+            difference = entropy - target_entropy
+            if abs(difference) < 1e-5:
+                break
+            if difference > 0:
+                beta_min = beta
+                beta = beta * 2.0 if np.isinf(beta_max) else (beta + beta_max) / 2.0
+            else:
+                beta_max = beta
+                beta = beta / 2.0 if np.isinf(beta_min) else (beta + beta_min) / 2.0
+
+        conditional[row_index, mask] = probabilities
+
+    joint = conditional + conditional.T
+    joint /= max(joint.sum(), np.finfo(np.float64).tiny)
+    return joint.astype(np.float32)
+
+
+def run_tsne(
+    feat,
+    tsne_dim=2,
+    perplexity=30.0,
+    epochs=1000,
+    learning_rate=200.0,
+    seed=1234,
+    device=None,
+):
+    probabilities = joint_probabilities(feat, perplexity=perplexity)
+    model = TSNE(n_points=len(feat), n_dim=tsne_dim, seed=seed)
+    use_cuda = device == "cuda" or (device is None and torch.cuda.is_available())
+    if device == "cpu":
+        use_cuda = False
+    optimizer = Wrapper(
+        model,
+        cuda=use_cuda,
+        epochs=epochs,
+        learning_rate=learning_rate,
+        early_exaggeration=12.0,
+        early_exaggeration_epochs=min(100, epochs // 3),
+    )
+    history = optimizer.fit(probabilities)
+    return optimizer.get_embedding(), history
+
+
+def save_comparison(pca_points, tsne_points, targets, output_path, perplexity):
+    """Save a side-by-side PCA/t-SNE plot with emotion labels."""
+    colors = {
+        1: "#1f78b4",
+        2: "#7570b3",
+        3: "#1b9e77",
+        4: "#e6ab02",
+        5: "#d95f02",
+        6: "#66a61e",
+        7: "#e7298a",
+        8: "#a6761d",
+    }
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5), constrained_layout=True)
+    for axis, points, title in zip(
+        axes,
+        (pca_points, tsne_points),
+        ("PCA", f"PyTorch t-SNE (perplexity={perplexity:g})"),
+    ):
+        for class_id, class_name in RAVDESS_CLASSES.items():
+            selected = targets == class_id
+            axis.scatter(
+                points[selected, 0],
+                points[selected, 1],
+                s=18,
+                alpha=0.72,
+                color=colors[class_id],
+                label=class_name,
+                edgecolors="none",
+            )
+        axis.set_title(title)
+        axis.set_xlabel("Component 1")
+        axis.set_ylabel("Component 2")
+        axis.legend(frameon=False)
+        axis.grid(alpha=0.18)
+
+    fig.suptitle("RAVDESS face landmarks: all eight emotion classes")
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def main():
+    project_root = PROJECT_ROOT
+    default_data_root = project_root / "data" / "Ryerson"
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", type=Path, default=default_data_root)
+    parser.add_argument("--file-list", type=Path, default=None)
+    parser.add_argument("--max-clips", type=int, default=0)
+    parser.add_argument("--frame-step", type=int, default=32)
+    parser.add_argument("--perplexity", type=float, default=30.0)
+    parser.add_argument("--epochs", type=int, default=1000)
+    parser.add_argument("--learning-rate", type=float, default=200.0)
+    parser.add_argument("--seed", type=int, default=1234)
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=project_root
+        / "data_visualization"
+        / "results"
+        / "ravdess_all_emotions_pca_tsne.png",
+    )
+    args = parser.parse_args()
+
+    dataset_root = args.data_root / "Video"
+    file_list = args.file_list or args.data_root / "train_data_with_landmarks.txt"
+    if not dataset_root.exists():
+        raise FileNotFoundError(f"Video folder not found: {dataset_root}")
+    if not file_list.exists():
+        raise FileNotFoundError(f"Annotation list not found: {file_list}")
+
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    data = get_data(dataset_root, file_list, max_num_clips=args.max_clips)
+    features, targets = calc_features(data, frame_step=args.frame_step)
+
+    counts = {
+        name: int(np.count_nonzero(targets == class_id))
+        for class_id, name in RAVDESS_CLASSES.items()
+    }
+    print(
+        f"Selected frame vectors: {len(features)}; "
+        f"feature dimensions: {features.shape[1]}"
+    )
+    print(f"Class counts: {counts}")
+
+    pca_points = pca_projection(features, n_dim=2)
+    tsne_points, history = run_tsne(
+        features,
+        perplexity=args.perplexity,
+        epochs=args.epochs,
+        learning_rate=args.learning_rate,
+        seed=args.seed,
+        device=None if args.device == "auto" else args.device,
+    )
+    output = save_comparison(
+        pca_points, tsne_points, targets, args.output, args.perplexity
+    )
+    print(f"t-SNE final loss: {history[-1]:.6f}")
+    print(f"Saved comparison: {output}")
 
 
 if __name__ == "__main__":
-    # dataset dir
-    base_dir = Path("/path/to/data")
-    if 1:
-        train_dataset_root = base_dir / "Ryerson/Video"
-        train_file_list = base_dir / "Ryerson/train_data_with_landmarks.txt"
-    elif 0:
-        train_dataset_root = base_dir / "/AFEW-VA/crop"
-        train_file_list = base_dir / "AFEW-VA/crop/train_data_with_landmarks.txt"
-    elif 0:
-        train_dataset_root = (
-            base_dir / "OMGEmotionChallenge-master/omg_TrainVideos/preproc/frames"
-        )
-        train_file_list = (
-            base_dir
-            / "/OMGEmotionChallenge-master/omg_TrainVideos/preproc/train_data_with_landmarks.txt"
-        )
-
-    # load dataset
-    data = get_data(train_dataset_root, train_file_list, max_num_clips=0)
-
-    # get features
-    feat, targets = calc_features(data, draw=False)
-
-    # run t-SNE
-    run_tsne(feat, targets, pca_dim=0)
+    main()

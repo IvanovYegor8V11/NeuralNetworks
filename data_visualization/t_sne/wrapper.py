@@ -1,49 +1,57 @@
-import random
+"""Optimization loop for the PyTorch t-SNE model."""
 
+import numpy as np
 import torch
-
-from torch.autograd import Variable
-
-
-def chunks(n, *args):
-    """Yield successive n-sized chunks from l."""
-    endpoints = []
-    start = 0
-    for stop in range(0, len(args[0]), n):
-        if stop - start > 0:
-            endpoints.append((start, stop))
-            start = stop
-    random.shuffle(endpoints)
-    for start, stop in endpoints:
-        yield [a[start:stop] for a in args]
 
 
 class Wrapper:
-    def __init__(self, model, cuda=True, epochs=1000, batchsize=1024):
-        self.batchsize = batchsize
+    def __init__(
+        self,
+        model,
+        cuda=None,
+        epochs=1000,
+        learning_rate=200.0,
+        early_exaggeration=12.0,
+        early_exaggeration_epochs=100,
+    ):
+        # ``cuda`` is kept for compatibility with the original lab scaffold.
+        if cuda is None:
+            cuda = torch.cuda.is_available()
+        device_name = "cuda" if cuda and torch.cuda.is_available() else "cpu"
+        self.device = torch.device(device_name)
         self.epochs = epochs
-        self.cuda = cuda
-        self.model = model
-        if cuda:
-            self.model.cuda()
-        # TODO: добавьте оптимизатор
+        self.learning_rate = learning_rate
+        self.early_exaggeration = early_exaggeration
+        self.early_exaggeration_epochs = early_exaggeration_epochs
+        self.model = model.to(self.device)
+        self.history = []
 
-    def fit(self, *args):
+    def fit(self, pij):
+        """Optimize the embedding; return the per-epoch KL loss history."""
+        if isinstance(pij, np.ndarray):
+            pij = torch.from_numpy(pij)
+        pij = pij.to(device=self.device, dtype=torch.float32)
+        if pij.ndim != 2 or pij.shape != (self.model.n_points, self.model.n_points):
+            raise ValueError("pij must be an N x N joint-probability matrix")
+
+        optimizer = torch.optim.SGD(
+            [self.model.logits.weight], lr=self.learning_rate, momentum=0.8
+        )
         self.model.train()
-        if self.cuda:
-            self.model.cuda()
+        self.history = []
         for epoch in range(self.epochs):
-            total = 0.0
-            for itr, datas in enumerate(chunks(self.batchsize, *args)):
-                datas = [Variable(torch.from_numpy(data)) for data in datas]
-                if self.cuda:
-                    datas = [data.cuda() for data in datas]
+            exaggeration = (
+                self.early_exaggeration
+                if epoch < self.early_exaggeration_epochs
+                else 1.0
+            )
+            optimizer.zero_grad(set_to_none=True)
+            loss = self.model(pij, exaggeration=exaggeration)
+            loss.backward()
+            optimizer.step()
+            self.history.append(float(loss.detach().cpu()))
 
-                    # TODO: вычислите логиты модели и градиенты от datas
-                    # datas = [pij, i, j]
-                    # pij - значения сходства между точками данных
-                    # i, j - индексы точек
+        return self.history
 
-            msg = "Train Epoch: {} \tLoss: {:.6e}"
-            msg = msg.format(epoch, total / (len(args[0]) * 1.0))
-            print(msg)
+    def get_embedding(self):
+        return self.model.logits.weight.detach().cpu().numpy()
