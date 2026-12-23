@@ -1,34 +1,30 @@
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-
-from pytorch.common.losses import *
+from torch import nn
 
 
-class FeatureExtractor(nn.Module):
-    def __init__(self, submodule, extracted_layers):
-        super().__init__()
-        self.submodule = submodule
-        self.extracted_layers = extracted_layers
-
-    def forward(self, data):
-        x = data
-        for name, module in self.submodule._modules.items():
-            if len(module._modules.items()) != 0:
-                for name2, module2 in module._modules.items():
-                    x = module2(x)
-            else:
-                x = module(x)
-        return x
+class StatisticalPooling(nn.Module):
+    def forward(self, x, mask):
+        count = mask.sum(2)
+        mean = (x * mask).sum(2) / count
+        variance = ((x - mean.unsqueeze(2)).square() * mask).sum(2) / count
+        return torch.cat((mean, variance), dim=1)
 
 
 class STPNet(nn.Module):
-    def __init__(self, num_classes, depth):
+    def __init__(self, num_classes=2, depth=3, bins=64):
         super().__init__()
+        self.layers = nn.ModuleList(
+            nn.Conv1d(48 if i else bins, 48, 5, padding=2) for i in range(depth)
+        )
+        self.pool = StatisticalPooling()
+        self.head = nn.Sequential(nn.Linear(96, 32), nn.ReLU(), nn.Linear(32, num_classes))
 
-        # TODO: Реализуйте архитектуру нейронной сети
-        # так спектрограммы в батчах имеют разную длину, то необходимо использовать статистический пулинг
-
-    def forward(self, data):
-        output = self.net(data)
-        return output
+    def forward(self, data, lengths=None):
+        # Each frequency band is a channel. Keep the time dimension unchanged.
+        if lengths is None:
+            lengths = data.new_full((len(data),), data.size(2))
+        mask = torch.arange(data.size(2), device=data.device) < lengths[:, None, None]
+        x = data * mask
+        for layer in self.layers:
+            x = layer(x).relu() * mask
+        return self.head(self.pool(x, mask))

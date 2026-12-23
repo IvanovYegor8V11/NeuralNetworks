@@ -1,0 +1,8 @@
+dataset: data/AFEW-VA
+output: results/lab4
+seeds: [42, 10, 123]
+epochs: 10
+batch: 128
+lr: 0.001
+size: 32
+pad: 2

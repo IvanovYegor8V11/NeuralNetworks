@@ -95,6 +95,42 @@ def calc_features(data, frame_step=32, classes=tuple(RAVDESS_CLASSES)):
     return np.stack(features), np.asarray(targets, dtype=np.int64)
 
 
+def clip_features(data):
+    """Measure expression changes relative to the first three valid frames."""
+    # Eyelid opening, brow height, mouth width/opening and lip corners.
+    pairs = [(37, 41), (38, 40), (43, 47), (44, 46), (19, 37), (24, 44),
+             (21, 22), (48, 54), (51, 57), (62, 66), (48, 33), (54, 33),
+             (50, 33), (52, 33), (31, 35)]
+    left, right = zip(*pairs)
+    baseline, motion, labels = [], [], []
+    for clip in data:
+        if clip.labels not in RAVDESS_CLASSES:
+            continue
+        frames = [_landmark_features(sample.landmarks) for sample in clip.data_samples]
+        valid = [frame for frame in frames if frame is not None]
+        if not valid:
+            continue
+        points = np.stack(valid)[:, :136].reshape(-1, 68, 2)
+        distances = np.linalg.norm(points[:, left] - points[:, right], axis=2)
+        delta = distances - np.median(distances[:3], axis=0)
+        baseline.append(valid[0])
+        motion.append(np.concatenate([delta.mean(0), delta.std(0),
+                                      np.percentile(delta, [10, 90], axis=0).ravel()]))
+        labels.append(clip.labels)
+    if not labels:
+        raise ValueError("No valid clips")
+    return np.stack(baseline), np.stack(motion), np.asarray(labels)
+
+
+def neighbor_score(points, labels, k=10):
+    """Fraction of neighbors with the same emotion, excluding self."""
+    x = torch.as_tensor(points, dtype=torch.float32)
+    distances = torch.cdist(x, x)
+    distances.fill_diagonal_(float("inf"))
+    ids = distances.topk(min(k, len(x) - 1), largest=False).indices.numpy()
+    return np.mean(labels[ids] == labels[:, None])
+
+
 def standardize(feat):
     feat = torch.as_tensor(feat, dtype=torch.float32)
     mean = feat.mean(dim=0, keepdim=True)
@@ -239,7 +275,8 @@ def main():
     parser.add_argument("--perplexity", type=float, default=30.0)
     parser.add_argument("--epochs", type=int, default=1000)
     parser.add_argument("--learning-rate", type=float, default=200.0)
-    parser.add_argument("--seed", type=int, default=1234)
+    parser.add_argument("--seed", type=int, nargs="+", default=[1234])
+    parser.add_argument("--clips", action="store_true", help="Use one motion vector per clip")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument(
         "--output",
@@ -258,35 +295,28 @@ def main():
     if not file_list.exists():
         raise FileNotFoundError(f"Annotation list not found: {file_list}")
 
-    torch.manual_seed(args.seed)
-    np.random.seed(args.seed)
     data = get_data(dataset_root, file_list, max_num_clips=args.max_clips)
-    features, targets = calc_features(data, frame_step=args.frame_step)
-
-    counts = {
-        name: int(np.count_nonzero(targets == class_id))
-        for class_id, name in RAVDESS_CLASSES.items()
-    }
-    print(
-        f"Selected frame vectors: {len(features)}; "
-        f"feature dimensions: {features.shape[1]}"
-    )
-    print(f"Class counts: {counts}")
-
-    pca_points = pca_projection(features, n_dim=2)
-    tsne_points, history = run_tsne(
-        features,
-        perplexity=args.perplexity,
-        epochs=args.epochs,
-        learning_rate=args.learning_rate,
-        seed=args.seed,
-        device=None if args.device == "auto" else args.device,
-    )
-    output = save_comparison(
-        pca_points, tsne_points, targets, args.output, args.perplexity
-    )
-    print(f"t-SNE final loss: {history[-1]:.6f}")
-    print(f"Saved comparison: {output}")
+    if args.clips:
+        baseline, features, targets = clip_features(data)
+        print(f"First frame kNN: {neighbor_score(standardize(baseline), targets):.6f}")
+    else:
+        features, targets = calc_features(data, frame_step=args.frame_step)
+    print(f"Features: {features.shape}, counts: {np.bincount(targets)[1:]}")
+    print(f"Original space kNN: {neighbor_score(standardize(features), targets):.6f}")
+    pca_points = pca_projection(features)
+    print(f"PCA kNN: {neighbor_score(pca_points, targets):.6f}")
+    for seed in args.seed:
+        tsne_points, history = run_tsne(
+            features, perplexity=args.perplexity, epochs=args.epochs,
+            learning_rate=args.learning_rate, seed=seed,
+            device=None if args.device == "auto" else args.device,
+        )
+        output = args.output
+        if len(args.seed) > 1:
+            output = output.with_name(f"{output.stem}_seed{seed}{output.suffix}")
+        save_comparison(pca_points, tsne_points, targets, output, args.perplexity)
+        print(f"seed={seed} KL={history[-1]:.6f} "
+              f"t-SNE kNN={neighbor_score(tsne_points, targets):.6f} {output}")
 
 
 if __name__ == "__main__":

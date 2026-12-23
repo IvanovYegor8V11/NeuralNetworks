@@ -1,10 +1,30 @@
 import sys
+from pathlib import Path
+import argparse
 
-sys.path.append("../../")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("lab4.yml"))
+    parser.add_argument("--host", default="local")
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    if args.host == "local":
+        from lab4 import run
+
+        run(args.config)
+        sys.exit(0)
+
+
+# The original server trainer has additional dependencies.
 import os
 import pprint
 import logging
-import argparse
 
 from shutil import copyfile
 
@@ -42,18 +62,7 @@ def get_net_params(net, lr, weight_decay):
     return params
 
 
-def train():
-    arguments_parser = argparse.ArgumentParser(
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter
-    )
-    arguments_parser.add_argument(
-        "--config", help="yml config path", type=str, required=True
-    )
-    arguments_parser.add_argument(
-        "--host", help="name of the host server", type=str, required=True
-    )
-
-    args = arguments_parser.parse_args()
+def train(args):
 
     # get host name for brevity
     host = args.host
@@ -441,5 +450,5 @@ def test():
 
 
 if __name__ == "__main__":
-    train()
+    train(args)
     # test()

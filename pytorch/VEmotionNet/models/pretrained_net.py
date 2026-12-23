@@ -1,39 +1,27 @@
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-
-from pytorch.common.losses import *
-
-
-class FeatureExtractor(nn.Module):
-    def __init__(self, submodule, extracted_layers):
-        super().__init__()
-        self.submodule = submodule
-        self.extracted_layers = extracted_layers
-
-    def forward(self, data):
-        x = data
-        for name, module in self.submodule._modules.items():
-            if len(module._modules.items()) != 0:
-                for name2, module2 in module._modules.items():
-                    x = module2(x)
-            else:
-                x = module(x)
-        return x
+from torch import nn
 
 
 class CNNNet(nn.Module):
-    def __init__(self, num_classes, depth, data_size, emb_name=[], pretrain_weight=None):
+    """Single-frame regression of valence and arousal."""
+
+    def __init__(self, num_classes=2, depth=None, data_size=None, emb_name=None,
+                 pretrain_weight=None, channels=3):
         super().__init__()
-        sample_size = data_size["width"]
-        sample_duration = data_size["depth"]
-
-        # TODO: Реализуйте архитектуру нейронной сети
-
-        net = []
-
-        self.net = FeatureExtractor(net, emb_name)
+        layers = []
+        for width in (8, 16, 32):
+            layers.extend([
+                nn.Conv2d(channels, width, 3, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(width),
+                nn.ReLU(inplace=True),
+            ])
+            channels = width
+        self.net = nn.Sequential(
+            *layers, nn.AdaptiveAvgPool2d((3, 3)), nn.Flatten(),
+            nn.Linear(32 * 9, 64), nn.ReLU(), nn.Dropout(0.2),
+            nn.Linear(64, num_classes), nn.Tanh(),
+        )
 
     def forward(self, data):
-        output = self.net(data)
-        return output
+        if data.ndim == 5 and data.shape[2] == 1:
+            data = data.squeeze(2)
+        return self.net(data)

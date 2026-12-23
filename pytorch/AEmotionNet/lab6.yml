@@ -1,0 +1,6 @@
+dataset: data/OMGEmotionChallenge
+output: results/lab6
+seeds: [42, 10, 123]
+epochs: 5
+batch: 32
+lr: 0.001

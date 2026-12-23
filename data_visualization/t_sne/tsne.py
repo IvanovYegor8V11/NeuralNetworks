@@ -27,10 +27,8 @@ class TSNE(nn.Module):
         y = self.logits.weight
         distances2 = torch.cdist(y, y, p=2).square()
 
-        qij = torch.reciprocal(1.0 + distances2)
-        qij = qij.masked_fill(torch.eye(self.n_points, dtype=torch.bool, device=y.device), 0.0)
-        qij = qij / qij.sum().clamp_min(torch.finfo(qij.dtype).tiny)
-
-        pij = pij * exaggeration
-        eps = torch.finfo(qij.dtype).tiny
-        return torch.sum(pij * torch.log((pij + eps) / (qij + eps)))
+        # Exaggerate attraction only. The log normalizer supplies repulsion.
+        weights = (1 + distances2).reciprocal()
+        normalizer = weights.sum() - weights.diagonal().sum()
+        attraction = (pij * distances2.log1p()).sum()
+        return torch.special.xlogy(pij, pij).sum() + exaggeration * attraction + normalizer.log()

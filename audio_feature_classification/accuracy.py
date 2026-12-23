@@ -7,9 +7,7 @@ import itertools
 from collections import Counter
 
 import numpy as np
-import torch
 import matplotlib.pyplot as plt
-import torch.nn.functional as F
 
 from sklearn.metrics import classification_report, confusion_matrix
 
@@ -18,7 +16,7 @@ class Accuracy:
     def __init__(self, data, experiment_name=""):
         super().__init__()
         self.experiment_name = experiment_name
-        self.target_clips = [clip.labels for clip in data]
+        self.target_clips = [getattr(clip, "labels", clip) for clip in data]
         self.target_clips = np.asarray(self.target_clips, dtype=np.int32)
         self.target_names = sorted(
             [str(int(l)) for l in Counter(self.target_clips).keys()]
@@ -69,6 +67,7 @@ class Accuracy:
         plt.figure()
         self.plot_confusion_matrix(cnf_matrix, classes=self.target_names, title=title)
         plt.savefig(self.experiment_name + "_" + title + ".png")
+        plt.close()
 
         # Plot normalized confusion matrix
         title = "Normalized confusion matrix"
@@ -77,6 +76,7 @@ class Accuracy:
             cnf_matrix, classes=self.target_names, normalize=True, title=title
         )
         plt.savefig(self.experiment_name + "_" + title + ".png")
+        plt.close()
 
     def by_clips(self, predict):
         predict_clips = np.asarray(predict, dtype=np.int32)
@@ -84,7 +84,7 @@ class Accuracy:
 
         print(
             classification_report(
-                self.target_clips, predict_clips, target_names=self.target_names
+                self.target_clips, predict_clips, target_names=self.target_names, zero_division=0
             )
         )
         self.calc_cnf_matrix(self.target_clips, predict_clips)
@@ -100,6 +100,9 @@ class AccuracyRegression:
 
     def by_clips(self, targets, predict):
         predict_clips = np.asarray(predict, dtype=np.float32)
+
+        import torch
+        import torch.nn.functional as F
 
         result = []
         for k, name in enumerate(self.target_names):

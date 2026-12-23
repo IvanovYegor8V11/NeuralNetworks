@@ -27,7 +27,9 @@ class Wrapper:
         self.history = []
 
     def fit(self, pij):
-        """Optimize the embedding; return the per-epoch KL loss history."""
+        """Return training objectives, ending with KL for the saved embedding."""
+        if self.epochs < 1:
+            raise ValueError("epochs must be positive")
         if isinstance(pij, np.ndarray):
             pij = torch.from_numpy(pij)
         pij = pij.to(device=self.device, dtype=torch.float32)
@@ -51,6 +53,8 @@ class Wrapper:
             optimizer.step()
             self.history.append(float(loss.detach().cpu()))
 
+        with torch.no_grad():
+            self.history[-1] = self.model(pij).item()
         return self.history
 
     def get_embedding(self):

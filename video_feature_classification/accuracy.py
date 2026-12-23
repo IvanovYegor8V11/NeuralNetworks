@@ -71,6 +71,7 @@ class Accuracy:
         plt.figure()
         self.plot_confusion_matrix(cnf_matrix, classes=self.target_names, title=title)
         plt.savefig(self.experiment_name + "_" + title + ".png")
+        plt.close()
 
         # Plot normalized confusion matrix
         title = "Normalized confusion matrix"
@@ -79,6 +80,7 @@ class Accuracy:
             cnf_matrix, classes=self.target_names, normalize=True, title=title
         )
         plt.savefig(self.experiment_name + "_" + title + ".png")
+        plt.close()
 
     def by_frames(self, predict):
         predict = np.asarray(predict, np.int32)
@@ -96,7 +98,8 @@ class Accuracy:
         for smaple_per_clip in self.data:
             pred = predict[idx : idx + len(smaple_per_clip)]
             idx += len(smaple_per_clip)
-            predict_clips.append(int(np.median(pred)))
+            # Номера эмоций не упорядочены, выбираем самый частый класс.
+            predict_clips.append(Counter(pred).most_common(1)[0][0])
 
         predict_clips = np.asarray(predict_clips, dtype=np.int32)
         assert self.target_clips.shape[0] == predict_clips.shape[0], "Invalid predict!"
@@ -107,6 +110,7 @@ class Accuracy:
             )
         )
         self.calc_cnf_matrix(self.target_clips, predict_clips)
+        return predict_clips
 
 
 class AccuracyRegression:

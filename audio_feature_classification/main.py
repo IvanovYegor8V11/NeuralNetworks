@@ -1,141 +1,96 @@
-import sys
-
-sys.path.append("../")
-
-import pickle
-import random
-
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-
-from accuracy import Accuracy
-from tqdm import tqdm
 from voice_feature_extraction import OpenSMILE
 
-from pytorch.common.datasets_parsers.av_parser import AVDBParser
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "data"
+OUT = ROOT / "results/lab3"
+SMILE = DATA / "opensmile-2.3.0"
+SEEDS = (42, 10, 123)
 
 
-def get_data(dataset_root, file_list, max_num_clips: int = 0):
-    dataset_parser = AVDBParser(dataset_root, file_list, max_num_clips=max_num_clips)
-    data = dataset_parser.get_data()
-    print("clips count:", len(data))
-    print("frames count:", dataset_parser.get_dataset_size())
-    return data
+def get_data(dataset, split):
+    base = DATA / dataset
+    if dataset == "OMGEmotionChallenge":
+        base /= f"omg_{split.capitalize()}Videos"
+    clips = {}
+    with (base / f"{split}_data_with_landmarks.txt").open(encoding="utf-8-sig") as f:
+        for line in f:
+            frame, _, _, label, *_ = line.split(maxsplit=4)
+            clip = Path(frame).parent
+            if dataset == "Ryerson":
+                wav = base / "Audio" / clip.parent / ("03" + clip.stem[2:] + ".wav")
+            else:
+                wav = base / "wave" / (str(clip) + ".wav")
+            if clips.setdefault(wav, int(label)) != int(label):
+                raise ValueError(f"Inconsistent labels: {wav}")
+    print(dataset, split, len(clips), "missing", sum(not w.exists() for w in clips))
+    return clips
 
 
-def calc_features(data, opensmile_root_dir, opensmile_config_path):
-    vfe = OpenSMILE(opensmile_root_dir, opensmile_config_path)
-
-    progresser = tqdm(
-        iterable=range(0, len(data)),
-        desc="calc audio features",
-        total=len(data),
-        unit="files",
-    )
-
-    feat, targets = [], []
-    for i in progresser:
-        clip = data[i]
-
-        try:
-            voice_feat = vfe.process(clip.wav_rel_path)
-            feat.append(voice_feat)
-            targets.append(clip.labels)
-        except Exception as e:
-            print(f"error calc voice features! {e}")
-            data.remove(clip)
-
-    print("feat count:", len(feat))
-    return np.asarray(feat, dtype=np.float32), np.asarray(targets, dtype=np.float32)
+def calc_features(clips, config, cache):
+    paths = list(clips)
+    if cache.exists():
+        with np.load(cache) as data:
+            if np.array_equal(data["paths"], np.asarray(paths, dtype=str)):
+                return data["features"]
+    smile = OpenSMILE(SMILE, SMILE / f"config/gemaps/{config}v01a.conf")
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        rows = []
+        for i, row in enumerate(pool.map(smile.process, paths), 1):
+            rows.append(row)
+            if i % 500 == 0:
+                print(cache.stem, i)
+    features = np.asarray(rows, dtype=np.float32)
+    if not np.isfinite(features).all():
+        raise ValueError(cache)
+    np.savez(cache, paths=np.asarray(paths, dtype=str), features=features)
+    return features
 
 
-def classification(X_train, X_test, y_train, y_test, accuracy_fn, pca_dim: int = 0):
-    if pca_dim > 0:
-        pass
-        # TODO: выполните сокращение размерности признаков с использованием PCA
+def experiments():
+    OUT.mkdir(parents=True, exist_ok=True)
+    for dataset, holdout in (("Ryerson", "test"), ("OMGEmotionChallenge", "valid")):
+        train = get_data(dataset, "train")
+        test = get_data(dataset, holdout)
+        if train.keys() & test.keys():
+            raise ValueError("Overlapping train and test clips")
+        for config in ("GeMAPS", "eGeMAPS"):
+            name = f"{dataset}_{config}"
+            x = calc_features(train, config, OUT / f"{name}_train.npz")
+            xt = calc_features(test, config, OUT / f"{name}_{holdout}.npz")
+            yield name, x, xt, list(train.values()), list(test.values())
 
-    # shuffle
-    combined = list(zip(X_train, y_train))
-    random.shuffle(combined)
-    X_train[:], y_train[:] = zip(*combined)
 
-    # TODO: используйте классификаторы из sklearn
 
-    y_pred = []
-    accuracy_fn.by_clips(y_pred)
+def classification(name, x, xt, y, yt, report):
+    from sklearn.ensemble import ExtraTreesClassifier
+    from sklearn.metrics import accuracy_score, classification_report, f1_score
+    from accuracy import Accuracy
+
+    scores = []
+    for seed in SEEDS:
+        model = ExtraTreesClassifier(n_estimators=100, random_state=seed, n_jobs=4)
+        model.fit(x, y)
+        pred = model.predict(xt)
+        prefix = OUT / f"{name}_seed{seed}"
+        Accuracy(yt, str(prefix)).by_clips(pred)
+        prefix.with_suffix(".txt").write_text(
+            classification_report(yt, pred, digits=4, zero_division=0), encoding="utf8"
+        )
+        scores.append([accuracy_score(yt, pred), f1_score(yt, pred, average="macro")])
+    for run, (acc, f1) in zip(
+        (*SEEDS, "mean", "std"), [*scores, np.mean(scores, axis=0), np.std(scores, axis=0)]
+    ):
+        print(name, x.shape[1], len(y), len(yt), run, f"{acc:.6f}", f"{f1:.6f}",
+              sep=",", file=report, flush=True)
 
 
 if __name__ == "__main__":
-    experiment_name = "exp_1"
-    max_num_clips = 0  # загружайте только часть данных для отладки кода (0 - все данные)
-    use_dump = False  # используйте dump для быстрой загрузки рассчитанных фич из файла
-
-    # dataset dir
-    base_dir = Path("/path/to/data")
-    if 1:
-        train_dataset_root = base_dir / "Ryerson/Video"
-        train_file_list = base_dir / "Ryerson/train_data_with_landmarks.txt"
-        test_dataset_root = base_dir / "Ryerson/Video"
-        test_file_list = base_dir / "Ryerson/test_data_with_landmarks.txt"
-    else:
-        train_dataset_root = (
-            base_dir / "OMGEmotionChallenge-master/omg_TrainVideos/preproc/frames"
-        )
-        train_file_list = (
-            base_dir
-            / "OMGEmotionChallenge-master/omg_TrainVideos/preproc/train_data_with_landmarks.txt"
-        )
-        test_dataset_root = (
-            base_dir / "OMGEmotionChallenge-master/omg_ValidVideos/preproc/frames"
-        )
-        test_file_list = (
-            base_dir
-            / "OMGEmotionChallenge-master/omg_ValidVideos/preproc/valid_data_with_landmarks.txt"
-        )
-
-    # opensmile configuration
-    opensmile_root_dir = Path("path/to/opensmile-2.3.0")
-    # TODO: поэкспериментируйте с различными конфигурационными файлами библиотеки OpenSmile
-    opensmile_config_path = opensmile_root_dir / "config/avec2013.conf"
-
-    if not use_dump:
-        # load dataset
-        train_data = get_data(
-            train_dataset_root, train_file_list, max_num_clips=max_num_clips
-        )
-        test_data = get_data(
-            test_dataset_root, test_file_list, max_num_clips=max_num_clips
-        )
-
-        # get features
-        train_feat, train_targets = calc_features(
-            train_data, opensmile_root_dir, opensmile_config_path
-        )
-        test_feat, test_targets = calc_features(
-            test_data, opensmile_root_dir, opensmile_config_path
-        )
-
-        accuracy_fn = Accuracy(test_data, experiment_name=experiment_name)
-
-        with open(experiment_name + ".pickle", "wb") as f:
-            pickle.dump(
-                [train_feat, train_targets, test_feat, test_targets, accuracy_fn],
-                f,
-                protocol=2,
-            )
-    else:
-        with open(experiment_name + ".pickle", "rb") as f:
-            train_feat, train_targets, test_feat, test_targets, accuracy_fn = pickle.load(
-                f
-            )
-
-    # run classifiers
-    classification(
-        train_feat,
-        test_feat,
-        train_targets,
-        test_targets,
-        accuracy_fn=accuracy_fn,
-        pca_dim=0,
-    )
+    OUT.mkdir(parents=True, exist_ok=True)
+    with (OUT / "summary.csv").open("w", encoding="utf8") as report:
+        print("experiment,features,train,holdout,seed,accuracy,macro_f1", file=report)
+        for args in experiments():
+            classification(*args, report)

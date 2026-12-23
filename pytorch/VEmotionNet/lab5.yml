@@ -1,0 +1,14 @@
+dataset: data/AFEW-VA
+output: results/lab5
+seeds: [42, 10, 123]
+epochs: 5
+lr: 0.001
+preproc:
+  data_frame:
+    depth: 5
+    size: 24
+sampler:
+  step_size_for_samples: 2
+  test_steps: [1, 2, 4]
+train_batcher:
+  batch: 64
