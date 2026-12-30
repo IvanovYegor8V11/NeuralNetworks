@@ -1,3 +1,4 @@
+import cv2
 import numpy as np
 import torch
 
@@ -18,10 +19,25 @@ class DataSample:
         self.valence = valence
         self.arousal = arousal
         self.landmarks = landmarks
-        self.image = None
+        self._image = None
+        self.lazy_image = False
         self.text_labels = ""
         self.flag = False
         self.idx = -1
+
+    @property
+    def image(self):
+        if self.lazy_image and self._image is None:
+            # Video feature extraction can span thousands of full-size frames.
+            image = cv2.imread(self.img_rel_path)
+            if image is None:
+                raise OSError(f"Cannot read image: {self.img_rel_path}")
+            return image
+        return self._image
+
+    @image.setter
+    def image(self, value):
+        self._image = value
 
 
 class DataGroup:

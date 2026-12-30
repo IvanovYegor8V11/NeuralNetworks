@@ -1,10 +1,10 @@
 dataset:
   train:
-    data_root: D:\AVER\OMGEmotionChallenge-master\omg_TrainVideos\preproc/frames #D:\AVER\AFEW-VA\crop
-    file_list: D:\AVER\OMGEmotionChallenge-master\omg_TrainVideos\preproc/train_data_with_landmarks.txt
+    data_root: data/OMGEmotionChallenge/omg_TrainVideos/frames
+    file_list: data/OMGEmotionChallenge/omg_TrainVideos/train_data_with_landmarks.txt
   valid:
-    data_root: D:\AVER\OMGEmotionChallenge-master\omg_ValidVideos\preproc/frames #D:\AVER\AFEW-VA\crop
-    file_list: D:\AVER\OMGEmotionChallenge-master\omg_ValidVideos\preproc/valid_data_with_landmarks.txt #D:\AVER\AFEW-VA\crop/test_data_with_landmarks.txt
+    data_root: data/OMGEmotionChallenge/omg_ValidVideos/frames
+    file_list: data/OMGEmotionChallenge/omg_ValidVideos/valid_data_with_landmarks.txt
 
 seed: 1234
 
@@ -77,17 +77,18 @@ losses:
   MSE:
     w: 1.
 
-ini_net: /AlexNet_CombinedMargin_5/AlexNet_CombinedMargin_5_15000.model
+ini_net: null
 
 logging:
-  log_dir: D:/aver_log
-  tb_log_dir: D:/aver_log
-  snapshot_dir: D:/aver_log
+  log_dir: results/AEmotionNet
+  tb_log_dir: results/AEmotionNet
+  snapshot_dir: results/AEmotionNet
 
 test:
   dataset:
-    data_root: D:\AVER\AFEW-VA\crop
-    test_file_list: D:\AVER\AFEW-VA\crop/test_data_with_landmarks.txt
+    # Local validation only. AFEW-VA has no audio.
+    data_root: data/OMGEmotionChallenge/omg_ValidVideos/frames
+    test_file_list: data/OMGEmotionChallenge/omg_ValidVideos/valid_data_with_landmarks.txt
 
   cuda_device: 0
-  file_model: D:\aver_log\EmoV2_step40/EmoV2_step40_iter_25000.model
+  file_model: null  # Set a trained checkpoint before evaluation.

@@ -4,6 +4,10 @@ import logging
 import numpy as np
 import torch
 
+# The Windows conda environment may lack the native protobuf DLL on PATH.
+if os.name == "nt":
+    os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+
 from tensorboardX import SummaryWriter
 
 from pytorch.common.losses import *
@@ -112,7 +116,8 @@ class NetTrainer:
                     },
                     save_path,
                 )
-                model.cuda(self.cuda_id)
+                if self.cuda_id >= 0:
+                    model.cuda(self.cuda_id)
 
             current_lr = scheduler.get_lr()
             self.train_summary.add_scalar(

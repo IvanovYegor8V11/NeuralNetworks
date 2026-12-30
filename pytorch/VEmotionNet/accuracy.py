@@ -34,6 +34,8 @@ class Accuracy:
     def calc_ccc(self, targets, predict):
         true_mean = np.mean(targets)
         pred_mean = np.mean(predict)
+        if np.ptp(targets) == 0 or np.ptp(predict) == 0:
+            return 0.0
         rho, _ = pearsonr(predict, targets)
         std_predictions = np.std(predict)
         std_gt = np.std(targets)
@@ -104,8 +106,8 @@ class Accuracy:
         return result
 
     def __call__(self, targets, predict):
-        self.by_frames(targets, predict)
-        return self.by_clips(targets, predict)
+        self.by_frames(predict)
+        return self.by_clips(predict)
 
 
 class Accuracy3D:

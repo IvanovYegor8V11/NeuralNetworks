@@ -1,133 +1,137 @@
+"""Compare three landmark representations on the same RAVDESS training clips."""
+import argparse
+import csv
 import sys
-
-sys.path.append("../")
-import matplotlib
-
-matplotlib.use("Agg")
-import os
-
 from pathlib import Path
 
-import cv2
 import numpy as np
-import matplotlib.pyplot as plt
-
+import torch
 from scipy.spatial.distance import squareform
-from sklearn import manifold
 from sklearn.decomposition import PCA
-from sklearn.metrics.pairwise import pairwise_distances
-from t_sne.tsne import TSNE as torchTSNE
+from sklearn.manifold._t_sne import _joint_probabilities
+from sklearn.metrics.pairwise import euclidean_distances
+from sklearn.neighbors import NearestNeighbors
+from sklearn.preprocessing import StandardScaler
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from data_visualization.t_sne.tsne import TSNE
 from data_visualization.t_sne.wrapper import Wrapper
+from pytorch.common.face_geometry import frame_geometry
+from pytorch.common.paths import dataset_paths
 from pytorch.common.datasets_parsers.av_parser import AVDBParser
 
-
-def get_data(dataset_root, file_list, max_num_clips=0):
-    dataset_parser = AVDBParser(
-        dataset_root,
-        os.path.join(dataset_root, file_list),
-        max_num_clips=max_num_clips,
-        ungroup=False,
-        load_image=False,
-    )
-    data = dataset_parser.get_data()
-    print("clips count:", len(data))
-    print("frames count:", dataset_parser.get_dataset_size())
-    return data
+OUTPUT = Path(__file__).resolve().parent / "lab1"
+SEEDS = (42, 123, 2026)
 
 
-def calc_features(data, draw: bool = False):
-    feat, targets = [], []
-    for clip in data:
-        if not clip.data_samples[0].labels in [7, 8]:
-            continue
-
-        # TODO: придумайте способы вычисления признаков на основе ключевых точек
-        # distance between landmarks
-        for i, sample in enumerate(clip.data_samples):
-            if i % 8 != 0:
-                continue
-            dist = []
-            lm_ref = sample.landmarks[30]  # point on the nose
-            for j in range(len(sample.landmarks)):
-                lm = sample.landmarks[j]
-                dist.append(np.sqrt((lm_ref[0] - lm[0]) ** 2 + (lm_ref[1] - lm[1]) ** 2))
-            feat.append(dist)
-            targets.append(sample.labels)
-
-            if draw:
-                img = cv2.cv.LoadImage(sample.img_rel_path)
-                for lm in sample.landmarks:
-                    cv2.circle(img, (int(lm[0]), int(lm[1])), 3, (0, 0, 255), -1)
-                cv2.imshow(sample.text_labels, img)
-                cv2.waitKey(100)
-
-    print("feat count:", len(feat))
-    return np.asarray(feat, dtype=np.float32), np.asarray(targets, dtype=np.float32)
+def clip_features(points):
+    mid = points[len(points) // 2]
+    # Exclude the constant distance from the tip of the nose to itself.
+    baseline = np.delete(np.linalg.norm(mid - mid[30], axis=1), 30)
+    geometry = frame_geometry(points)
+    stats = np.concatenate([f(geometry, axis=0) for f in (np.mean, np.std, np.min, np.max)])
+    return baseline, geometry[len(points) // 2], stats
 
 
-def draw(points2D, targets, sawe=False):
-    fig = plt.figure()
-    plt.scatter(points2D[:, 0], points2D[:, 1], c=targets)
-    plt.axis("off")
-    if sawe:
-        plt.savefig("scatter.png", bbox_inches="tight")
-        plt.close(fig)
-    else:
-        fig.show()
-        plt.pause(5)
-        plt.close(fig)
+def calc_features(clips):
+    rows = []
+    for clip in clips:
+        frames = sorted(clip.data_samples, key=lambda s: int(Path(s.img_rel_path).stem))
+        rows.append(clip_features(np.asarray([s.landmarks for s in frames])))
+    return dict(zip(("nose", "geometry", "statistics"), map(np.stack, zip(*rows))))
 
 
-def run_tsne(feat, targets, pca_dim=50, tsne_dim=2):
-    if pca_dim > 0:
-        feat = PCA(n_components=pca_dim).fit_transform(feat)
+def agreement(x, labels, k=10):
+    # With X omitted, sklearn excludes the query object itself.
+    neighbors = NearestNeighbors(n_neighbors=k).fit(x).kneighbors(return_distance=False)
+    return np.mean(labels[neighbors] == labels[:, None])
 
-    distances2 = pairwise_distances(feat, metric="euclidean", squared=True)
-    # This return a n x (n-1) prob array
-    pij = manifold._t_sne._joint_probabilities(distances2, 30, False)
-    # Convert to n x n prob array
-    pij = squareform(pij)
 
-    i, j = np.indices(pij.shape)
-    i, j = i.ravel(), j.ravel()
-    pij = pij.ravel().astype("float32")
-    # Remove self-indices
-    idx = i != j
-    i, j, pij = i[idx], j[idx], pij[idx]
+def run(output, epochs):
+    torch.set_num_threads(min(4, torch.get_num_threads()))
+    parser = AVDBParser(*dataset_paths("Ryerson", "train"))
+    clips = parser.get_data()
+    labels = np.array([c.labels for c in clips])
+    print(len(clips), parser.get_dataset_size(), np.unique(labels, return_counts=True))
+    output.mkdir(parents=True, exist_ok=True)
+    np.savez(output / "clips.npz", labels=labels,
+             clips=[Path(c.data_samples[0].img_rel_path).parent.name for c in clips])
+    features = calc_features(clips)
+    del clips, parser
+    with (output / "metrics.csv").open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["features", "dimensions", "method", "seed", "agreement10", "final_kl"])
+        for name, raw in features.items():
+            x = StandardScaler().fit_transform(raw)
+            pca = PCA(n_components=2, svd_solver="full").fit_transform(x)
+            np.savez(output / (name + ".npz"), features=raw, pca=pca)
+            for method, points in [("original", x), ("PCA", pca)]:
+                writer.writerow([name, x.shape[1], method, "", agreement(points, labels), ""])
+            p = squareform(_joint_probabilities(euclidean_distances(x, squared=True), 30, False))
+            for seed in SEEDS:
+                model = TSNE(len(labels), seed=seed)
+                points, history = Wrapper(model, epochs=epochs).fit(p)
+                score = agreement(points, labels)
+                print(name, seed, score, history[0], history[-1], flush=True)
+                np.savez(output / f"{name}_{seed}.npz", points=points, kl=history)
+                writer.writerow([name, x.shape[1], "t-SNE", seed, score, history[-1]])
+                file.flush()
 
-    model = torchTSNE(n_points=feat.shape[0], n_dim=tsne_dim)
-    w = Wrapper(model, cuda=True, batchsize=feat.shape[0], epochs=5)
-    for itr in range(15):
-        w.fit(pij, i, j)
-        # Visualize the results
-        embed = model.logits.weight.cpu().data.numpy()
-        draw(embed, targets)
+
+def plot_results(output):
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import PercentFormatter
+
+    labels = np.load(output / "clips.npz")["labels"]
+    names = {"nose": "От носа до точек лица", "geometry": "Геометрия лица",
+             "statistics": "Статистики клипа"}
+    emotions = ["Спокойствие", "Радость", "Грусть", "Гнев", "Страх", "Отвращение", "Удивление"]
+    colors = ["#467997", "#eaa025", "#5140a5", "#d93641", "#c65da3", "#14866f", "#63371e"]
+    with (output / "metrics.csv").open() as file:
+        rows = list(csv.DictReader(file))
+    fig = Figure(figsize=(11, 5), layout="constrained")
+    ax = fig.subplots()
+    for offset, method, color in zip((-1, 0, 1), ("original", "PCA", "t-SNE"),
+                                     ("#a7b5c5", "#345481", "#008474")):
+        scores = [np.array([float(r["agreement10"]) for r in rows
+                            if r["features"] == key and r["method"] == method]) for key in names]
+        bars = ax.bar(np.arange(3) + offset * .25, [s.mean() for s in scores], width=.23,
+                      yerr=[s.std() for s in scores], capsize=3, color=color,
+                      label="До проекции" if offset == -1 else method)
+        ax.bar_label(bars, labels=[f"{s.mean():.1%}" for s in scores], padding=8)
+    ax.set_xticks(range(3), list(names.values()))
+    ax.yaxis.set_major_formatter(PercentFormatter(1))
+    ax.set_ylim(0, ax.get_ylim()[1] * 1.24)
+    ax.legend(ncol=3, frameon=False, loc="upper left")
+    ax.set_title("Доля совпадений эмоций среди 10 соседей   ·   t-SNE: среднее ± σ по 3 запускам")
+    fig.savefig(output / "comparison.png", dpi=160)
+
+    for seed in SEEDS:
+        fig = Figure(figsize=(12, 8), layout="constrained")
+        axes = fig.subplots(2, 3)
+        for col, (key, title) in enumerate(names.items()):
+            pca = np.load(output / f"{key}.npz")["pca"]
+            points = np.load(output / f"{key}_{seed}.npz")["points"]
+            for ax, xy, method in zip(axes[:, col], (pca, points), ("PCA", "t-SNE")):
+                ax.set_title(f"{title}\n{method}   ·   {agreement(xy, labels):.2%}")
+                for label, (emotion, color) in enumerate(zip(emotions, colors), 2):
+                    ax.scatter(*xy[labels == label].T, s=9, alpha=.72, c=color, label=emotion)
+                ax.set_aspect("equal", adjustable="datalim")
+                ax.set_axis_off()
+        fig.suptitle(f"RAVDESS   /   {len(labels)} клипов   /   seed {seed}   /   совпадение эмоций среди 10 соседей",
+                     fontsize=15)
+        fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="lower center",
+                   ncol=7, frameon=False, markerscale=2)
+        fig.get_layout_engine().set(rect=(0, .06, 1, .94))
+        fig.savefig(output / f"projections_{seed}.png", dpi=150)
 
 
 if __name__ == "__main__":
-    # dataset dir
-    base_dir = Path("/path/to/data")
-    if 1:
-        train_dataset_root = base_dir / "Ryerson/Video"
-        train_file_list = base_dir / "Ryerson/train_data_with_landmarks.txt"
-    elif 0:
-        train_dataset_root = base_dir / "/AFEW-VA/crop"
-        train_file_list = base_dir / "AFEW-VA/crop/train_data_with_landmarks.txt"
-    elif 0:
-        train_dataset_root = (
-            base_dir / "OMGEmotionChallenge-master/omg_TrainVideos/preproc/frames"
-        )
-        train_file_list = (
-            base_dir
-            / "/OMGEmotionChallenge-master/omg_TrainVideos/preproc/train_data_with_landmarks.txt"
-        )
-
-    # load dataset
-    data = get_data(train_dataset_root, train_file_list, max_num_clips=0)
-
-    # get features
-    feat, targets = calc_features(data, draw=False)
-
-    # run t-SNE
-    run_tsne(feat, targets, pca_dim=0)
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--epochs", type=int, default=500)
+    cli.add_argument("--output", type=Path, default=OUTPUT)
+    args = cli.parse_args()
+    if args.epochs < 1:
+        cli.error("--epochs must be positive")
+    run(args.output, args.epochs)
+    plot_results(args.output)

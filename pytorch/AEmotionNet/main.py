@@ -1,6 +1,15 @@
 import sys
 
-sys.path.append("../../")
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+if __name__ == "__main__" and "--lab6" in sys.argv:
+    from pytorch.AEmotionNet.lab6 import main
+
+    sys.argv.remove("--lab6")
+    main()
+    sys.exit(0)
+
 import os
 import pprint
 import logging
@@ -8,16 +17,16 @@ import argparse
 
 from shutil import copyfile
 
-import yaml
 import numpy as np
 import torch
 import torch.optim as optim
 
-from accuracy import Accuracy, Accuracy3D
-from models.stp_net import STPNet
+from pytorch.AEmotionNet.accuracy import Accuracy, Accuracy3D
+from pytorch.AEmotionNet.models.stp_net import STPNet
 
 from pytorch.common.audio_processor import LibrosaAudioProcessor
 from pytorch.common.batcher.batch_processor import SimpleBatchProcessor
+from pytorch.common.config import load_config
 from pytorch.common.datasets_parsers.av_parser import AVDBParser
 from pytorch.common.group_random_sampler import GroupRandomSampler
 from pytorch.common.images_batcher import ImagesBatcher
@@ -47,28 +56,19 @@ def train():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     arguments_parser.add_argument(
-        "--config", help="yml config path", type=str, required=True
+        "--config", help="yml config path", type=str, default=str(Path(__file__).with_name("config.yml"))
     )
     arguments_parser.add_argument(
-        "--host", help="name of the host server", type=str, required=True
+        "--host", help="name of the host server", default="local"
     )
 
     args = arguments_parser.parse_args()
 
-    # get host name for brevity
-    host = args.host
-
-    # read configuration
-    with open(args.config) as yml_file:
-        cfg = yaml.load(yml_file)
-        params = {
-            key: cfg[key]
-            for key in cfg
-            if not key in ["dataset", "ini_net", "logging", "test"]
-        }
-        dataset = {key: cfg["dataset"][key][host] for key in cfg["dataset"]}
-        log = {key: cfg["logging"][key][host] for key in cfg["logging"]}
-        ini_net = cfg["ini_net"][host]
+    cfg = load_config(args.config, args.host)
+    params = cfg
+    dataset = cfg["dataset"]
+    log = cfg["logging"]
+    ini_net = cfg["ini_net"]
 
     # init logging
     experiment_name = params["train"]["experiment_name"] + str(
@@ -91,7 +91,7 @@ def train():
 
     device = torch.device(
         "cuda:" + str(params["train"]["cuda_device"])
-        if torch.cuda.is_available()
+        if params["train"]["cuda_device"] >= 0
         else "cpu"
     )
     torch.manual_seed(params["seed"])
@@ -111,7 +111,7 @@ def train():
         max_num_clips=params["parser"]["max_num_clips"],
         max_num_samples=params["parser"]["max_num_samples"],
         ungroup=False,
-        normalize="AFEW-VA" in dataset["train"]["data_root"],
+        normalize="AFEW-VA" in dataset["valid"]["data_root"],
     )
 
     softmax_size = (
@@ -186,7 +186,7 @@ def train():
     loss.to(device)
 
     if params["net"]["fine_tune"]:
-        net.load_state_dict(torch.load(ini_net))
+        net.load_state_dict(torch.load(ini_net, map_location=device))
 
     lr = params["opt"]["lr"]
     momentum = params["opt"]["momentum"]
@@ -307,43 +307,36 @@ def test():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     arguments_parser.add_argument(
-        "--config", help="yml config path", type=str, required=True
+        "--config", help="yml config path", type=str, default=str(Path(__file__).with_name("config.yml"))
     )
     arguments_parser.add_argument(
-        "--host", help="name of the host server", type=str, required=True
+        "--host", help="name of the host server", default="local"
     )
 
     args = arguments_parser.parse_args()
-    host = args.host
-
-    with open(args.config) as yml_file:
-        cfg = yaml.load(yml_file)
-        train_params = {
-            key: cfg[key]
-            for key in cfg
-            if not key in ["dataset", "ini_net", "logging", "test"]
-        }
-        test_params = cfg["test"]
-        dataset = {
-            key: test_params["dataset"][key][host] for key in test_params["dataset"]
-        }
+    train_params = load_config(args.config, args.host)
+    test_params = train_params["test"]
+    dataset = test_params["dataset"]
+    if not test_params["file_model"]:
+        raise ValueError("Set test.file_model to a trained checkpoint in the config")
 
     device = torch.device(
-        "cuda:" + str(test_params["cuda_device"]) if torch.cuda.is_available() else "cpu"
+        "cuda:" + str(test_params["cuda_device"]) if test_params["cuda_device"] >= 0 else "cpu"
     )
     torch.manual_seed(train_params["seed"])
     torch.cuda.manual_seed_all(train_params["seed"])
-    cp = torch.load(test_params["file_model"])
+    cp = torch.load(test_params["file_model"], map_location=device)
 
     test_dataset_parser = AVDBParser(
         dataset_root=dataset["data_root"],
         file_list=dataset["test_file_list"],
-        ungroup=train_params["preproc"]["data_frame"]["depth"] == 1,
+        ungroup=False,
+        max_num_samples=1,
     )
 
     test_data_sampler = GroupRandomSampler(
         data=test_dataset_parser.get_data(),
-        num_sample_per_classes=train_params["preproc"]["data_frame"]["depth"],
+        num_sample_per_classes=1,
         samples_is_randomize=train_params["sampler"]["samples_is_randomize"],
         step_size_for_samples=train_params["sampler"]["step_size_for_samples"],
         is_shuffle=False,
@@ -369,7 +362,7 @@ def test():
 
     batch_processor = SimpleBatchProcessor(
         use_pin_memory=train_params["batch_proc"]["use_pin_memory"],
-        cuda_id=train_params["train"]["cuda_device"],
+        cuda_id=test_params["cuda_device"],
         use_async=train_params["batch_proc"]["use_async"],
     )
 
@@ -384,7 +377,7 @@ def test():
         if batch is None:
             break
 
-        data, _, _ = batch_processor.pre_processing(batch)
+        data, _ = batch_processor.pre_processing(batch)
         logits = model(data)
         predict = np.concatenate((predict, logits.cpu().data.numpy()), axis=0)
 

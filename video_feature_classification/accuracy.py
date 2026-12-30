@@ -16,15 +16,18 @@ from sklearn.metrics import classification_report, confusion_matrix
 class Accuracy:
     def __init__(self, data, experiment_name=""):
         super().__init__()
-        self.data = []
-        for clip in data:
-            self.data.append([0] * len(clip.data_samples))
         self.experiment_name = experiment_name
-        self.target_all = [sample.labels for clip in data for sample in clip.data_samples]
-        self.target_all = np.asarray(self.target_all, dtype=np.int32)
-        self.target_clips = [clip.labels for clip in data]
-        self.target_clips = np.asarray(self.target_clips, dtype=np.int32)
-        self.target_names = sorted([str(int(l)) for l in Counter(self.target_all).keys()])
+        self.lengths = [len(c.data_samples) for c in data]
+        self.target_all = np.asarray([s.labels for c in data for s in c.data_samples], dtype=np.int32)
+        self.target_clips = np.asarray([c.labels for c in data], dtype=np.int32)
+        self.target_names = [str(i) for i in np.unique(self.target_all)]
+
+    @classmethod
+    def from_arrays(cls, targets, lengths, labels):
+        obj = cls([])
+        obj.target_all, obj.lengths, obj.target_clips = targets, lengths, labels
+        obj.target_names = [str(i) for i in np.unique(targets)]
+        return obj
 
     def plot_confusion_matrix(
         self, cm, classes, normalize=False, title="Confusion matrix", cmap=plt.cm.Blues
@@ -71,6 +74,7 @@ class Accuracy:
         plt.figure()
         self.plot_confusion_matrix(cnf_matrix, classes=self.target_names, title=title)
         plt.savefig(self.experiment_name + "_" + title + ".png")
+        plt.close()
 
         # Plot normalized confusion matrix
         title = "Normalized confusion matrix"
@@ -79,34 +83,27 @@ class Accuracy:
             cnf_matrix, classes=self.target_names, normalize=True, title=title
         )
         plt.savefig(self.experiment_name + "_" + title + ".png")
+        plt.close()
 
-    def by_frames(self, predict):
-        predict = np.asarray(predict, np.int32)
-        assert self.target_all.shape[0] == predict.shape[0], "Invalid predict!"
-        print(
-            classification_report(
-                self.target_all, predict, target_names=self.target_names
-            )
-        )
-        self.calc_cnf_matrix(self.target_all, predict)
+    def _evaluate(self, actual, predicted, plot):
+        labels = np.unique(self.target_all)
+        scores = classification_report(actual, predicted, labels=labels,
+                                       output_dict=True, zero_division=0)
+        if plot:
+            print(classification_report(actual, predicted, labels=labels, zero_division=0))
+            self.calc_cnf_matrix(actual, predicted)
+        return scores, confusion_matrix(actual, predicted, labels=labels)
 
-    def by_clips(self, predict):
-        predict_clips = []
-        idx = 0
-        for smaple_per_clip in self.data:
-            pred = predict[idx : idx + len(smaple_per_clip)]
-            idx += len(smaple_per_clip)
-            predict_clips.append(int(np.median(pred)))
+    def by_frames(self, predict, plot=True):
+        return self._evaluate(self.target_all, predict, plot)
 
-        predict_clips = np.asarray(predict_clips, dtype=np.int32)
-        assert self.target_clips.shape[0] == predict_clips.shape[0], "Invalid predict!"
-
-        print(
-            classification_report(
-                self.target_clips, predict_clips, target_names=self.target_names
-            )
-        )
-        self.calc_cnf_matrix(self.target_clips, predict_clips)
+    def by_clips(self, predict, plot=True):
+        if len(predict) != sum(self.lengths):
+            raise ValueError("Prediction count differs from the number of frames")
+        # Counter resolves tied votes by first occurrence in annotation order.
+        groups = np.split(np.asarray(predict), np.cumsum(self.lengths)[:-1])
+        votes = [Counter(group).most_common(1)[0][0] for group in groups]
+        return self._evaluate(self.target_clips, votes, plot)
 
 
 class AccuracyRegression:

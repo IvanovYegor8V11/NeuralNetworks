@@ -15,6 +15,23 @@ from sklearn.metrics import classification_report, confusion_matrix
 
 
 class Accuracy:
+    @staticmethod
+    def evaluate(target, predict):
+        labels = np.union1d(target, predict)
+        report = classification_report(
+            target, predict, labels=labels, output_dict=True, zero_division=0
+        )
+        return dict(
+            accuracy=float(np.mean(target == predict)),
+            precision=report["macro avg"]["precision"],
+            recall=report["macro avg"]["recall"],
+            macro_f1=report["macro avg"]["f1-score"],
+            weighted_f1=report["weighted avg"]["f1-score"],
+            report=report,
+            labels=labels.tolist(),
+            confusion=confusion_matrix(target, predict, labels=labels).tolist(),
+        )
+
     def __init__(self, data, experiment_name=""):
         super().__init__()
         self.experiment_name = experiment_name

@@ -29,3 +29,23 @@ tmp_overlay/
 
 # Logs
 *.log
+*.png
+*.npz
+*.doc
+
+nn_l2_147/
+lab*/
+py38/
+data/
+/video_feature_classification/lab2/cache/
+/audio_feature_classification/lab3/cache/
+
+/.lab4-gpu/
+results/
+tests/
+/results/lab4_cnn/
+/results/lab5/cache/
+/results/lab5/r3d_18-b3b3357e.pth
+/results/lab5/video/*.pth
+/results/lab5/video/*.done
+LAB*.md

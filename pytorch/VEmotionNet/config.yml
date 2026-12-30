@@ -1,10 +1,10 @@
 dataset:
   train:
-    data_root: D:\AVER\OMGEmotionChallenge-master\omg_TrainVideos\preproc/frames
-    file_list: D:\AVER\OMGEmotionChallenge-master\omg_TrainVideos\preproc/train_data_with_landmarks.txt
+    data_root: data/OMGEmotionChallenge/omg_TrainVideos/frames
+    file_list: data/OMGEmotionChallenge/omg_TrainVideos/train_data_with_landmarks.txt
   valid:
-    data_root: D:\AVER\OMGEmotionChallenge-master\omg_ValidVideos\preproc/frames
-    file_list: D:\AVER\OMGEmotionChallenge-master\omg_ValidVideos\preproc/valid_data_with_landmarks.txt
+    data_root: data/OMGEmotionChallenge/omg_ValidVideos/frames
+    file_list: data/OMGEmotionChallenge/omg_ValidVideos/valid_data_with_landmarks.txt
 
 seed: 1234
 
@@ -81,17 +81,27 @@ losses:
   MSE:
     w: 1.
 
-ini_net: /EmoV2_step4/EmoV2_step4_iter_14500.model
+ini_net: null
 
 logging:
-  log_dir: D:/aver_log
-  tb_log_dir: D:/aver_log
-  snapshot_dir: D:/aver_log
+  log_dir: results/VEmotionNet
+  tb_log_dir: results/VEmotionNet
+  snapshot_dir: results/VEmotionNet
 
 test:
   dataset:
-    data_root: D:\AVER\AFEW-VA\crop
-    test_file_list: D:\AVER\AFEW-VA\crop/test_data_with_landmarks.txt
+    data_root: data/AFEW-VA/crop
+    test_file_list: data/AFEW-VA/test_data_with_landmarks.txt
 
   cuda_device: 0
-  file_model: D:\aver_log\EmoV2_step40/EmoV2_step40_iter_25000.model
+  file_model: null  # Set a trained checkpoint before evaluation.
+
+lab4:
+  output: results/lab4_cnn
+  weights: results/resnet18-f37072fd.pth
+  seed: 42
+  epochs: 20
+  patience: 5
+  batch: 64
+  lr: 0.001
+  fine_tune_lr: 0.0001

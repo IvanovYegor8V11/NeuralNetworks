@@ -1,6 +1,13 @@
 import sys
 
-sys.path.append("../../")
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+if __name__ == "__main__" and "--lab4" in sys.argv:
+    from pytorch.VEmotionNet.experiments import main
+    main()
+    sys.exit(0)
+
 import os
 import pprint
 import logging
@@ -8,15 +15,15 @@ import argparse
 
 from shutil import copyfile
 
-import yaml
 import numpy as np
 import torch
 import torch.optim as optim
 
-from accuracy import Accuracy, Accuracy3D
-from models.pretrained_net import CNNNet
+from pytorch.VEmotionNet.accuracy import Accuracy, Accuracy3D
+from pytorch.VEmotionNet.models.pretrained_net import CNNNet
 
 from pytorch.common.batcher.batch_processor import BatchProcessor4D
+from pytorch.common.config import load_config
 from pytorch.common.datasets_parsers.av_parser import AVDBParser
 from pytorch.common.group_random_sampler import GroupRandomSampler
 from pytorch.common.image_processor import TorchImageProcessor
@@ -47,28 +54,19 @@ def train():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     arguments_parser.add_argument(
-        "--config", help="yml config path", type=str, required=True
+        "--config", help="yml config path", type=str, default=str(Path(__file__).with_name("config.yml"))
     )
     arguments_parser.add_argument(
-        "--host", help="name of the host server", type=str, required=True
+        "--host", help="name of the host server", default="local"
     )
 
     args = arguments_parser.parse_args()
 
-    # get host name for brevity
-    host = args.host
-
-    # read configuration
-    with open(args.config) as yml_file:
-        cfg = yaml.load(yml_file)
-        params = {
-            key: cfg[key]
-            for key in cfg
-            if not key in ["dataset", "ini_net", "logging", "test"]
-        }
-        dataset = {key: cfg["dataset"][key][host] for key in cfg["dataset"]}
-        log = {key: cfg["logging"][key][host] for key in cfg["logging"]}
-        ini_net = cfg["ini_net"][host]
+    cfg = load_config(args.config, args.host)
+    params = cfg
+    dataset = cfg["dataset"]
+    log = cfg["logging"]
+    ini_net = cfg["ini_net"]
 
     # init logging
     experiment_name = params["train"]["experiment_name"] + str(
@@ -91,7 +89,7 @@ def train():
 
     device = torch.device(
         "cuda:" + str(params["train"]["cuda_device"])
-        if torch.cuda.is_available()
+        if params["train"]["cuda_device"] >= 0
         else "cpu"
     )
     torch.manual_seed(params["seed"])
@@ -111,7 +109,7 @@ def train():
         max_num_clips=params["parser"]["max_num_clips"],
         max_num_samples=params["parser"]["max_num_samples"],
         ungroup=params["preproc"]["data_frame"]["depth"] == 1,
-        normalize="AFEW-VA" in dataset["train"]["data_root"],
+        normalize="AFEW-VA" in dataset["valid"]["data_root"],
     )
 
     softmax_size = (
@@ -148,6 +146,8 @@ def train():
         crop_size=params["preproc"]["crop_size"],
         pad=params["preproc"]["aug"]["pad"],
         use_cutout=params["preproc"]["aug"]["use_cutout"],
+        color=params["preproc"]["aug"]["color"],
+        use_random_gray=params["preproc"]["aug"]["use_random_gray"],
         use_mirroring=params["preproc"]["aug"]["use_mirroring"],
         use_random_crop=params["preproc"]["aug"]["use_random_crop"],
         use_center_crop=params["preproc"]["aug"]["use_center_crop"],
@@ -162,6 +162,7 @@ def train():
         scale=params["preproc"]["scale"],
         crop_size=params["preproc"]["crop_size"],
         pad=params["preproc"]["aug"]["pad"],
+        color=params["preproc"]["aug"]["color"],
         use_cutout=False,
         use_mirroring=False,
         use_random_crop=False,
@@ -204,7 +205,7 @@ def train():
             softmax_size,
             depth=params["net"]["depth"],
             data_size=params["preproc"]["data_frame"],
-            pretrain_weight="resnet-34-kinetics.pth",
+            pretrain_weight=params["lab4"]["weights"] if params["net"]["fine_tune"] else None,
         )
     else:
         print("Type net is not supported!")
@@ -216,7 +217,7 @@ def train():
     loss.to(device)
 
     if params["net"]["fine_tune"]:
-        net.load_state_dict(torch.load(ini_net))
+        net.load_state_dict(torch.load(ini_net, map_location=device))
 
     lr = params["opt"]["lr"]
     momentum = params["opt"]["momentum"]
@@ -341,37 +342,30 @@ def test():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     arguments_parser.add_argument(
-        "--config", help="yml config path", type=str, required=True
+        "--config", help="yml config path", type=str, default=str(Path(__file__).with_name("config.yml"))
     )
     arguments_parser.add_argument(
-        "--host", help="name of the host server", type=str, required=True
+        "--host", help="name of the host server", default="local"
     )
 
     args = arguments_parser.parse_args()
-    host = args.host
-
-    with open(args.config) as yml_file:
-        cfg = yaml.load(yml_file)
-        train_params = {
-            key: cfg[key]
-            for key in cfg
-            if not key in ["dataset", "ini_net", "logging", "test"]
-        }
-        test_params = cfg["test"]
-        dataset = {
-            key: test_params["dataset"][key][host] for key in test_params["dataset"]
-        }
+    train_params = load_config(args.config, args.host)
+    test_params = train_params["test"]
+    dataset = test_params["dataset"]
+    if not test_params["file_model"]:
+        raise ValueError("Set test.file_model to a trained checkpoint in the config")
 
     device = torch.device(
-        "cuda:" + str(test_params["cuda_device"]) if torch.cuda.is_available() else "cpu"
+        "cuda:" + str(test_params["cuda_device"]) if test_params["cuda_device"] >= 0 else "cpu"
     )
     torch.manual_seed(train_params["seed"])
     torch.cuda.manual_seed_all(train_params["seed"])
-    cp = torch.load(test_params["file_model"])
+    cp = torch.load(test_params["file_model"], map_location=device)
 
     test_dataset_parser = AVDBParser(
         dataset_root=dataset["data_root"],
         file_list=dataset["test_file_list"],
+        normalize="AFEW-VA" in dataset["data_root"],
         ungroup=train_params["preproc"]["data_frame"]["depth"] == 1,
     )
 
@@ -393,6 +387,7 @@ def test():
         scale=train_params["preproc"]["scale"],
         crop_size=train_params["preproc"]["crop_size"],
         pad=train_params["preproc"]["aug"]["pad"],
+        color=train_params["preproc"]["aug"]["color"],
         use_cutout=False,
         use_mirroring=False,
         use_random_crop=False,
@@ -431,7 +426,7 @@ def test():
         if batch is None:
             break
 
-        data, _, _ = batch_processor.pre_processing(batch)
+        data, _ = batch_processor.pre_processing(batch)
         logits = model(data)
         predict = np.concatenate((predict, logits.cpu().data.numpy()), axis=0)
 
@@ -442,4 +437,3 @@ def test():
 
 if __name__ == "__main__":
     train()
-    # test()
